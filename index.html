@@ -413,7 +413,7 @@
     save();
   }
   function fixClass(c) {
-    c.st = (c.st || []).filter(s => s && s.n).map(s => ({ n:String(s.n), lv:+s.lv || 0, g:s.g === 'w' || s.g === 'm' ? s.g : '', tw:!!s.tw, abs:!!s.abs }));
+    c.st = (c.st || []).filter(s => s && s.n).map(s => ({ n:String(s.n), lv:Math.max(0, Math.min(5, Math.round(+s.lv) || 0)), g:s.g === 'w' || s.g === 'm' ? s.g : '', tw:!!s.tw, abs:!!s.abs }));
     const names = new Set(c.st.map(s => s.n));
     c.apart = (c.apart || []).filter(p => Array.isArray(p) && names.has(p[0]) && names.has(p[1]) && p[0] !== p[1]);
     const man = {}; Object.entries(c.man && typeof c.man === 'object' ? c.man : {}).forEach(([n, t]) => { if (names.has(n) && t >= 0 && t < MAXT) man[n] = +t; });
@@ -569,7 +569,9 @@
     return fs;
   }
 
-  let lastKey = '', lastBad = 0;
+  let lastKey = '';
+  // Steht irgendwo ein „Nie zusammen“-Paar im selben Team? (auch nach Tauschen oder Selbst-Einteilen)
+  const hasApart = () => cur().apart.some(([a, b]) => result.some(t => t.m.includes(a) && t.m.includes(b)));
   function makeTeams() {
     let best = null;
     // mehrere Versuche, der beste gewinnt: „Nie zusammen“ einhalten, Stärke möglichst gleich, nicht dieselbe Einteilung wie eben
@@ -585,10 +587,10 @@
       });
       const key = out.map(t => t.m.slice().sort().join(',')).sort().join('|');
       const score = bad * 1000 + spread * 10 + (key === lastKey ? 15 : 0);
-      if (!best || score < best.score) best = { out, score, key, bad };
+      if (!best || score < best.score) best = { out, score, key };
       if (!fair && score === 0) break;
     }
-    lastKey = best.key; lastBad = best.bad;
+    lastKey = best.key;
     return best.out;
   }
 
@@ -639,7 +641,7 @@
       : 'Tipp: Namen antippen, dann einen anderen Namen (tauschen) oder ein anderes Team (verschieben).';
     $('planBtn').style.display = result.length >= 2 ? '' : 'none';
     keepLast();
-    $('warn').textContent = lastBad ? '„Nie zusammen“ ließ sich nicht ganz einhalten – bitte prüfen oder tauschen.' : '';
+    $('warn').textContent = hasApart() ? '„Nie zusammen“ ist nicht ganz eingehalten – bitte prüfen oder tauschen.' : '';
     fit();
   }
   // Schrift so groß wie möglich, ohne dass Namen abgeschnitten werden
@@ -675,6 +677,9 @@
   function closeFull() { document.querySelectorAll('.full').forEach(f => f.classList.remove('open')); document.body.classList.remove('lock'); render(); }
   function go() {
     if (present().length < 2) return;
+    const L = S.last;
+    if (L && L.cls === S.cur && L.plan && L.plan.m.some(played) && new Date(L.at).toDateString() === new Date().toDateString() &&
+      !confirm('Neue Teams bilden? Die eingetragenen Spielergebnisse gehen dabei verloren.')) return;
     result = makeTeams(); sel = null; animNext = true; plan = null;
     openFull('result'); showResult();
   }
@@ -815,7 +820,7 @@
       (L.plan && L.plan.m.some(played) ? ' (mit Ergebnissen)' : '');
   }
   $('lastBtn').onclick = () => {
-    const L = S.last; result = L.result; plan = L.plan || null; lastBad = 0; sel = null; animNext = true;
+    const L = S.last; result = L.result; plan = L.plan || null; sel = null; animNext = true;
     closePick(); openFull('result'); showResult();
   };
 
@@ -870,7 +875,7 @@
     if (none && !confirm(none + (none === 1 ? ' Kind hat' : ' Kinder haben') + ' noch kein Team. Trotzdem anzeigen?')) return;
     result = Array.from({ length:manK }, () => ({ m:[], f:'', fi:0 }));
     pl.forEach(s => { const t = c.man[s.n]; if (t < manK) result[t].m.push(s.n); });
-    lastBad = 0; sel = null; animNext = true; plan = null;
+    sel = null; animNext = true; plan = null;
     $('manual').classList.remove('open'); openFull('result'); showResult();
   }
   $('manBtn').onclick = openManual;
@@ -889,7 +894,7 @@
     if (!pool.length) { drawn = new Set(); pool = pr; info = 'Alle waren dran – neue Runde. '; }
     const n = pickOne(pool); drawn.add(n);
     $('drawName').textContent = n;
-    $('drawInfo').textContent = info + drawn.size + ' von ' + pr.length + ' gezogen';
+    $('drawInfo').textContent = info + pr.filter(x => drawn.has(x)).length + ' von ' + pr.length + ' gezogen';
   }
 
   // ---------- Angaben je Person ----------
@@ -951,15 +956,25 @@
     let c;
     if (editingNew) { c = newClass('Klasse'); S.cur = c.id; } else c = cur();
     c.name = $('clsName').value.trim() || c.name || 'Klasse';
-    const old = new Map(c.st.map(s => [s.n, s])), seen = new Set();
-    c.st = names.filter(n => !seen.has(n) && seen.add(n)).map(n => old.get(n) || { n, lv:0, g:'', tw:false, abs:false });
-    fixClass(c); save(); closeEdit(); render();
+    const old = new Map(c.st.map(s => [s.n, s])), seen = new Set(), twice = new Set();
+    const list = names.filter(n => seen.has(n) ? (twice.add(n), false) : seen.add(n));
+    // Gleich viele Zeilen und an derselben Stelle ein neuer Name = Tippfehler korrigiert: Angaben behalten
+    if (names.length === c.st.length) {
+      const ren = new Map(); c.st.forEach((s, i) => { if (!seen.has(s.n) && !old.has(names[i])) ren.set(s.n, names[i]); });
+      const to = n => ren.get(n) || n;
+      ren.forEach((n, o) => { if (!old.has(n)) old.set(n, { ...old.get(o), n }); });
+      c.apart = c.apart.map(p => p.map(to));
+      c.man = Object.fromEntries(Object.entries(c.man || {}).map(([n, t]) => [to(n), t]));
+    }
+    c.st = list.map(n => old.get(n) || { n, lv:0, g:'', tw:false, abs:false });
+    fixClass(c); save(); closeEdit(); render(); keepStorage();
+    if (twice.size) alert('Doppelt und deshalb nur einmal übernommen: ' + [...twice].slice(0, 5).join(', ') + (twice.size > 5 ? ' …' : '') + '. Bei gleichen Namen bitte unterscheiden, z. B. „Anna K.“ und „Anna M.“');
   }
   function closeEdit() { $('dlg').classList.remove('open'); }
 
   // ---------- Namenslisten aufräumen ----------
   const HEAD = /^(nr\.?|lfd\.?( nr\.?)?|name[n]?|vorname|nachname|rufname|klasse\b.*|jahrgang\b.*|stufe\b.*|kurs\b.*|schüler.*|sch(ü|ue)ler\*?innen.*|teilnehmer.*|liste.*|geschlecht|m\/w|datum)$/i;
-  function cleanNames(text) {
+  function cleanNames(text, keepDup) { // keepDup: doppelte Namen stehen lassen, beim Speichern wird darauf hingewiesen
     const out = [];
     const clean = t => t.replace(/[“”"„]/g, '').replace(/^[\s\-–•*·>]+/, '').replace(/^\(?\d{1,3}[.)\]:]?\s+/, '')
       .replace(/\s+\d[\d./:-]*\s*$/, '').replace(/\s+/g, ' ').trim();
@@ -981,18 +996,25 @@
       if (commas === 1) { const [a, b] = t.split(',').map(x => x.trim()); t = b && a ? b + ' ' + a : (a || b); } // Nachname, Vorname
       if (t && ok(t)) out.push(t);
     });
+    if (keepDup) return out;
     const seen = new Set();
     return out.filter(n => !seen.has(n.toLowerCase()) && seen.add(n.toLowerCase()));
   }
   function onlyFirst(names) {
     const first = n => n.split(' ')[0];
-    const cnt = {}; names.forEach(n => cnt[first(n)] = (cnt[first(n)] || 0) + 1);
-    return names.map(n => { const p = n.split(' '); return cnt[p[0]] > 1 && p.length > 1 ? p[0] + ' ' + p[p.length - 1][0] + '.' : p[0]; });
+    // Gleiche Vornamen: so viele Buchstaben des Nachnamens dazu, bis alle unterscheidbar sind („Anna Ma.“, „Anna Mü.“)
+    return names.map(n => {
+      const p = n.split(' '), last = p[p.length - 1];
+      const same = names.filter(x => x !== n && first(x) === p[0]).map(x => x.split(' ')).map(q => q.length > 1 ? q[q.length - 1] : '');
+      if (!same.length || p.length < 2) return p[0];
+      let k = 1; while (k < last.length && same.some(l => l.slice(0, k) === last.slice(0, k))) k++;
+      return same.includes(last) ? n : p[0] + ' ' + last.slice(0, k) + (k < last.length ? '.' : '');
+    });
   }
-  $('tidy').onclick = () => { $('names').value = cleanNames($('names').value).join('\n'); };
-  $('firstNames').onclick = () => { $('names').value = onlyFirst(cleanNames($('names').value)).join('\n'); };
+  $('tidy').onclick = () => { $('names').value = cleanNames($('names').value, true).join('\n'); };
+  $('firstNames').onclick = () => { $('names').value = onlyFirst(cleanNames($('names').value, true)).join('\n'); };
   $('names').addEventListener('paste', () => setTimeout(() => {
-    const before = $('names').value, after = cleanNames(before).join('\n');
+    const before = $('names').value, after = cleanNames(before, true).join('\n');
     if (after !== before.trim()) $('names').value = after;
   }, 0));
 
@@ -1099,6 +1121,7 @@
     drawCrop();
   });
   $('cropCv').addEventListener('pointerup', () => { cropDrag = null; if (cropR && (cropR.w < 20 || cropR.h < 20)) { cropR = null; drawCrop(); } });
+  $('cropCv').addEventListener('pointercancel', () => { cropDrag = null; });
   $('cropCancel').onclick = closeCrop;
   $('cropAll').onclick = () => { cropR = null; drawCrop(); };
   $('cropGo').onclick = () => {
@@ -1214,13 +1237,18 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     flash('✓ Datei gespeichert (' + S.classes.length + ' Klassen)');
   };
+  // Excel speichert CSV auf Windows oft nicht als UTF-8 – sonst würde aus „Müller“ „M�ller“
+  function decodeText(buf) {
+    try { return new TextDecoder('utf-8', { fatal:true }).decode(buf); } catch (e) { return new TextDecoder('windows-1252').decode(buf); }
+  }
   $('importBtn').onclick = () => $('importFile').click();
   $('importFile').onchange = e => {
     const f = e.target.files[0]; if (!f) return;
     const r = new FileReader();
     r.onload = () => {
-      if (!/\.json$/i.test(f.name) && !/^\s*\{/.test(r.result)) { // Namensliste als Text/CSV → zum Prüfen öffnen
-        const names = cleanNames(r.result);
+      const text = decodeText(r.result);
+      if (!/\.json$/i.test(f.name) && !/^\s*\{/.test(text)) { // Namensliste als Text/CSV → zum Prüfen öffnen
+        const names = cleanNames(text, true);
         e.target.value = '';
         if (!names.length) return flash('In dieser Datei wurden keine Namen gefunden.');
         openEdit(true);
@@ -1229,7 +1257,7 @@
         return;
       }
       try {
-        const d = JSON.parse(r.result);
+        const d = JSON.parse(text);
         if (d.app !== 'teams-generator' || !Array.isArray(d.classes)) throw 0;
         let added = 0, replaced = 0;
         d.classes.forEach(c => {
@@ -1247,7 +1275,7 @@
       } catch (err) { flash('Diese Datei passt nicht zum Teams-Generator.'); }
       e.target.value = '';
     };
-    r.readAsText(f);
+    r.readAsArrayBuffer(f);
   };
 
   // ---------- Bedienung ----------
@@ -1278,28 +1306,41 @@
   $('cancel').onclick = closeEdit;
   $('delCls').onclick = () => {
     if (!confirm('Klasse „' + cur().name + '“ mit allen Namen löschen?')) return;
+    if (S.last && S.last.cls === S.cur) delete S.last; // auch die Namen der letzten Einteilung löschen
     S.classes = S.classes.filter(c => c.id !== S.cur); S.cur = S.classes[0].id; save(); closeEdit(); render();
   };
   addEventListener('resize', () => { if ($('result').classList.contains('open')) showResult(); });
   addEventListener('keydown', e => {
     if ($('dlg').classList.contains('open')) { if (e.key === 'Escape') closeEdit(); return; }
     if (pi >= 0 && e.key === 'Escape') { closePick(); return; }
-    if (scoring >= 0) { if (e.key === 'Escape') closeScore(); if (e.key === 'Enter') setScore(sa, sb); return; }
+    if (scoring >= 0) { if (e.key === 'Escape') closeScore(); if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') setScore(sa, sb); return; }
     if ($('plan').classList.contains('open')) { if (e.key === 'Escape') $('planBack').click(); return; }
     if ($('manual').classList.contains('open')) { if (e.key === 'Escape') closeFull(); return; }
     const res = $('result').classList.contains('open'), dr = $('draw').classList.contains('open');
     if (e.key === 'Escape' && (res || dr)) closeFull();
-    if ((e.key === ' ' || e.key === 'Enter') && (res || dr)) { e.preventDefault(); res ? go() : drawNext(); }
+    if ((e.key === ' ' || e.key === 'Enter') && (res || dr)) { e.preventDefault(); if (e.repeat) return; res ? go() : drawNext(); }
   });
 
-  load(); render(); importFromLink();
+  // Browser bitten, die Namen nicht bei Speichermangel zu löschen
+  function keepStorage() { try { if (cur().st.length && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {} }
+
+  load(); render(); keepStorage(); importFromLink();
   addEventListener('hashchange', importFromLink);
+
+  // Texterkennung (ca. 9 MB) im Hintergrund nachladen, damit „Namen aus Foto“ auch offline geht.
+  // Läuft getrennt vom App-Start und macht nach einem Abbruch beim nächsten Öffnen weiter.
+  async function ocrOffline() {
+    const c = await caches.open('teams-ocr-1');
+    for (const f of ['tesseract.min.js', 'worker.min.js', 'tesseract-core-lstm.wasm.js', 'tesseract-core-simd-lstm.wasm.js', 'deu.traineddata.gz'])
+      if (!await c.match(OCR + f)) await c.add(OCR + f);
+  }
 
   // Offline-Speicher: nur die App-Dateien, keine Namen
   if ('serviceWorker' in navigator && window.isSecureContext) {
     navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => {
       $('offline').textContent = '✓ Offline bereit – startet auch ohne Internet';
       $('offline').className = 'ok';
+      return ocrOffline();
     }).catch(() => {});
   }
 })();

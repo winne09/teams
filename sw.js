@@ -2,7 +2,7 @@
 // Legt nur die App-Dateien auf dem Gerät ab. Die Namen liegen getrennt im
 // Browser-Speicher des Geräts und werden nie übertragen.
 // Bei jeder Änderung an der App: CACHE-Version erhöhen.
-const CACHE = 'teams-v2.8';
+const CACHE = 'teams-v2.9';
 const FILES = [
   './',
   './index.html',
@@ -12,26 +12,31 @@ const FILES = [
   './icons/apple-touch-icon.png',
   './lib/qrcode.js'
 ];
-// Texterkennung für „Namen aus Foto“ (ca. 9 MB): wird beim ersten Start im Hintergrund
-// mitgeladen, damit sie auch in der Halle ohne Internet funktioniert.
-const OCR_FILES = [
-  './ocr/tesseract.min.js',
-  './ocr/worker.min.js',
-  './ocr/tesseract-core-lstm.wasm.js',
-  './ocr/tesseract-core-simd-lstm.wasm.js',
-  './ocr/deu.traineddata.gz'
-];
+// Texterkennung für „Namen aus Foto“ (ca. 9 MB) liegt in einem eigenen Speicher: Die App lädt sie
+// nach dem Start im Hintergrund, und App-Updates müssen sie nicht neu laden.
+// Nur hochzählen, wenn sich Dateien in ocr/ ändern (auch in index.html).
+const OCR_CACHE = 'teams-ocr-1';
+const isOcr = url => new URL(url).pathname.includes('/ocr/');
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES).then(() => c.addAll(OCR_FILES).catch(() => {}))).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE)
+    .then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))) // nicht aus dem Browser-Zwischenspeicher
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
-  e.waitUntil(
-    caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k.startsWith('teams-') && k !== CACHE).map(k => caches.delete(k))))
-      .then(() => self.clients.claim())
-  );
+  e.waitUntil((async () => {
+    const old = (await caches.keys()).filter(k => k.startsWith('teams-') && k !== CACHE && k !== OCR_CACHE);
+    const ocr = await caches.open(OCR_CACHE);
+    for (const k of old) { // schon geladene Texterkennung aus älteren Versionen übernehmen
+      if (/^teams-v/.test(k)) {
+        const c = await caches.open(k);
+        for (const req of await c.keys()) if (isOcr(req.url) && !await ocr.match(req)) await ocr.put(req, await c.match(req));
+      }
+      await caches.delete(k);
+    }
+    await self.clients.claim();
+  })());
 });
 
 // Erst aus dem Speicher (startet sofort, auch ohne WLAN),
@@ -39,6 +44,16 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
+  if (isOcr(req.url)) { // ändert sich nicht: einmal laden, dann immer aus dem Speicher
+    e.respondWith(caches.open(OCR_CACHE).then(async c => {
+      const hit = await c.match(req, { ignoreSearch: true });
+      if (hit) return hit;
+      const res = await fetch(req);
+      if (res.ok && res.type === 'basic') e.waitUntil(c.put(req, res.clone()));
+      return res;
+    }));
+    return;
+  }
   const isPage = req.mode === 'navigate';
   e.respondWith(
     caches.open(CACHE).then(async cache => {
