@@ -36,7 +36,7 @@
   button.round { width:56px; padding:0; font-size:28px; font-weight:700; }
   button.small { min-height:44px; padding:0 12px; font-size:15px; }
   button.danger { color:#fca5a5; border-color:#7f1d1d; }
-  select { padding:0 12px; }
+  select { padding:0 38px 0 12px; -webkit-appearance:none; appearance:none; background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 4l4 4 4-4' fill='none' stroke='%23999' stroke-width='2'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:right 12px center; background-size:14px; }
   textarea { width:100%; min-height:240px; padding:12px; line-height:1.5; resize:vertical; }
   input[type=text] { width:100%; }
   .seg { display:flex; gap:0; } .seg button { border-radius:0; flex:1; }
@@ -231,6 +231,7 @@
     </div>
     <p class="hint">QR-Code: Am Laptop öffnen, mit der Kamera des anderen Geräts scannen – fertig. Die Namen stecken nur im Code, nichts geht übers Internet.<br>
       Datei: z. B. per AirDrop, USB oder Schul-Cloud auf das andere Gerät bringen und dort laden. „Datei laden“ nimmt auch Namenslisten als .csv oder .txt (z. B. aus Excel).</p>
+    <p class="hint" id="iosHint" hidden>📌 <b>iPad/iPhone:</b> Safari kann gespeicherte Namen löschen, wenn du die Seite länger nicht benutzt. Lege die App deshalb über „Teilen → Zum Home-Bildschirm“ ab und öffne sie von dort. Sie startet dort leer: Sichere deine Klassen vorher als Datei und lade sie dann in der neuen App.</p>
     <div id="msg" role="status"></div>
   </section>
 
@@ -1228,14 +1229,23 @@
 
   // ---------- Datei sichern / laden ----------
   function flash(t) { $('msg').textContent = t; setTimeout(() => { if ($('msg').textContent === t) $('msg').textContent = ''; }, 5000); }
-  $('exportBtn').onclick = () => {
-    const data = JSON.stringify({ app:'teams-generator', ver:3, saved:new Date().toISOString(), classes:S.classes }, null, 1);
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([data], { type:'application/json' }));
-    a.download = 'teams-klassen-' + new Date().toISOString().slice(0, 10) + '.json';
+  // iPad/iPhone: Teilen-Menü („In Dateien sichern“, AirDrop), weil Downloads in Home-Bildschirm-Apps unzuverlässig sind
+  const IOS = /iPad|iPhone/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  async function giveFile(data, name) {
+    const blob = new Blob([data], { type:'application/json' });
+    if (IOS && navigator.canShare) {
+      const f = new File([blob], name, { type:'application/json' });
+      if (navigator.canShare({ files:[f] })) { try { await navigator.share({ files:[f] }); return true; } catch (e) { if (e.name === 'AbortError') return false; } }
+    }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-    flash('✓ Datei gespeichert (' + S.classes.length + ' Klassen)');
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    return true;
+  }
+  if (IOS && !navigator.standalone) $('iosHint').hidden = false;
+  $('exportBtn').onclick = async () => {
+    const data = JSON.stringify({ app:'teams-generator', ver:3, saved:new Date().toISOString(), classes:S.classes }, null, 1);
+    if (await giveFile(data, 'teams-klassen-' + new Date().toISOString().slice(0, 10) + '.json')) flash('✓ Datei gespeichert (' + S.classes.length + ' Klassen)');
   };
   // Excel speichert CSV auf Windows oft nicht als UTF-8 – sonst würde aus „Müller“ „M�ller“
   function decodeText(buf) {
